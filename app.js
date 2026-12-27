@@ -173,7 +173,7 @@ async function startScanner() {
         window.nativeScanQR(video).then(raw => {
           if (!raw || !scanStream) return;
           let extracted = decodeURIComponent(raw).trim();
-          const m = extracted.match(/(?:[?&]code=|\b)([A-Z0-9]{6})(?:\b|$)/i);
+          const m = extracted.match(/[?&]code=([A-Z0-9]{6})/i) || (/^[A-Z0-9]{6}$/i.test(extracted) ? [extracted, extracted] : null);
           if (m) extracted = m[1].toUpperCase();
           if (/^[A-Z0-9]{6}$/i.test(extracted)) {
             stopScanner();
