@@ -1,3 +1,33 @@
+let curLang = localStorage.getItem('prenos_lang') || 'sl';
+function t(key) {
+  const dict = (window.I18N && window.I18N[curLang]) || (window.I18N && window.I18N.sl) || {};
+  return dict[key] || (window.I18N && window.I18N.sl && window.I18N.sl[key]) || key;
+}
+function applyLang(lang) {
+  if (window.I18N && window.I18N[lang]) curLang = lang;
+  localStorage.setItem('prenos_lang', curLang);
+  document.documentElement.lang = curLang;
+  document.documentElement.dir = curLang === 'ar' ? 'rtl' : 'ltr';
+  const sel = document.getElementById('langSelect');
+  if (sel) sel.value = curLang;
+  const setTxt = (selQ, k) => { const el = document.querySelector(selQ); if (el) el.textContent = t(k); };
+  setTxt('#installBtn', 'install');
+  setTxt('#desktopCard h2', 'deskTitle');
+  setTxt('#desktopCard .sub', 'deskSub');
+  setTxt('#mobileCard h2', 'mobTitle');
+  setTxt('#scanQrBtn', 'scanBtn');
+  setTxt('#stopScanBtn', 'stopCam');
+  setTxt('#joinBtn', 'connect');
+  setTxt('#disconnectBtn', 'disconnect');
+  setTxt('#dropZone strong', 'pickFiles');
+  setTxt('#dropZone .sub', 'dropSub');
+  setTxt('#sendTextBtn', 'send');
+  setTxt('#transferView .card:nth-child(2) h2', 'recvTitle');
+  const ji = document.getElementById('joinInput'); if (ji) ji.placeholder = t('codePh');
+  const ti = document.getElementById('textInput'); if (ti) ti.placeholder = t('textPh');
+  const subEmpty = document.querySelector('#receivedList .sub'); if (subEmpty) subEmpty.textContent = t('noFiles');
+  if (!dc || dc.readyState !== 'open') setStatus(false, t('wait'));
+}
 const BROKERS = ['wss://' + 'broker.emqx' + '.io:8084/mqtt', 'wss://' + 'test.mosquitto' + '.org:8081/mqtt'];
 const STUN = {
   iceServers: [
@@ -254,6 +284,12 @@ function stopScanner() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  const lSel = document.getElementById('langSelect');
+  if (lSel && window.I18N) {
+    lSel.innerHTML = Object.entries(window.I18N).map(([k, v]) => `<option value="${k}">${v.native}</option>`).join('');
+    lSel.onchange = () => applyLang(lSel.value);
+  }
+  applyLang(curLang);
   document.getElementById('desktopCard').hidden = isMobile;
   document.getElementById('mobileCard').hidden = !isMobile;
   myCode = genCode();
