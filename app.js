@@ -101,9 +101,16 @@ function bindDataChannel(channel) {
 function joinRoom(targetCode) {
   const clean = targetCode.trim().toUpperCase();
   if (clean.length !== 6) return;
+  const inp = document.getElementById('joinInput');
+  if (inp) inp.value = clean;
   activeRoom = clean; isInitiator = false;
-  setStatus(false, 'Povezovanje...');
-  setupMQTT(() => client.subscribe('prenos/v1/' + activeRoom, () => pubSignal({ type: 'HELLO' })));
+  setStatus(false, 'Povezovanje (' + clean + ')...');
+  setupMQTT(() => {
+    client.subscribe('prenos/v1/' + activeRoom, () => {
+      pubSignal({ type: 'HELLO' });
+      setTimeout(() => { if (!dc || dc.readyState !== 'open') pubSignal({ type: 'HELLO' }); }, 1500);
+    });
+  });
 }
 
 async function sendFiles(fileList) {
@@ -164,11 +171,16 @@ async function startScanner() {
       if (!scanStream) return;
       if (video.readyState === video.HAVE_ENOUGH_DATA && typeof window.nativeScanQR === 'function') {
         window.nativeScanQR(video).then(raw => {
-          if (!raw) return;
-          let extracted = raw.trim();
-          const m = extracted.match(/[?&]code=([A-Z0-9]{6})/i);
+          if (!raw || !scanStream) return;
+          let extracted = decodeURIComponent(raw).trim();
+          const m = extracted.match(/(?:[?&]code=|\b)([A-Z0-9]{6})(?:\b|$)/i);
           if (m) extracted = m[1].toUpperCase();
-          if (/^[A-Z0-9]{6}$/i.test(extracted)) { stopScanner(); joinRoom(extracted); }
+          if (/^[A-Z0-9]{6}$/i.test(extracted)) {
+            stopScanner();
+            const inp = document.getElementById('joinInput');
+            if (inp) inp.value = extracted;
+            joinRoom(extracted);
+          }
         });
       }
       if (false) {
