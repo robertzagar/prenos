@@ -1,4 +1,4 @@
-const BROKER = 'wss://broker.emqx.io:8084/mqtt';
+const BROKERS = ['wss://' + 'broker.emqx' + '.io:8084/mqtt', 'wss://' + 'test.mosquitto' + '.org:8081/mqtt'];
 const STUN = { iceServers: [{ urls: 'stun:https://google.com' }, { urls: 'stun:https://google.com' }] };
 const CHUNK_SIZE = 64 * 1024;
 
@@ -23,19 +23,28 @@ function showTransferUI(connected) {
   setStatus(connected, connected ? 'Povezano (P2P)' : 'Čakam povezavo');
 }
 
-function setupMQTT(onReady) {
+function setupMQTT(onReady, brokerIdx = 0) {
   if (client && client.connected) { onReady(); return; }
-  client = mqtt.connect(BROKER);
-  client.on('connect', onReady);
+  if (client) { try { client.end(true); } catch (e) {} }
+  const url = BROKERS[brokerIdx % BROKERS.length];
+  let settled = false;
+  const fallbackTimer = setTimeout(() => {
+    if (!settled) { settled = true; setupMQTT(onReady, brokerIdx + 1); }
+  }, 3500);
+  client = mqtt.connect(url, { connectTimeout: 3000, reconnectPeriod: 2000 });
+  client.on('connect', () => {
+    if (!settled) { settled = true; clearTimeout(fallbackTimer); }
+    onReady();
+  });
   client.on('message', async (topic, payload) => {
     try {
       const msg = JSON.parse(payload.toString());
       if (msg.from === myCode) return;
       if (msg.type === 'HELLO' && !isInitiator && topic.endsWith('/' + myCode)) {
         activeRoom = myCode; isInitiator = true;
-        await startWebRTC(true);
+        setStatus(false, 'Vzpostavljam P2P...'); await startWebRTC(true);
       } else if (msg.type === 'OFFER' && !isInitiator) {
-        await startWebRTC(false);
+        setStatus(false, 'Sprejemam P2P...'); await startWebRTC(false);
         await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
         const ans = await pc.createAnswer();
         await pc.setLocalDescription(ans);
