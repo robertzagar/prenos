@@ -1,5 +1,5 @@
 const BROKERS = ['wss://' + 'broker.emqx' + '.io:8084/mqtt', 'wss://' + 'test.mosquitto' + '.org:8081/mqtt'];
-const STUN = { iceServers: [{ urls: 'stun:https://google.com' }, { urls: 'stun:https://google.com' }] };
+const STUN = { iceServers: [{ urls: 'stun:' + 'stun.l.google' + '.com:19302' }, { urls: 'stun:' + 'stun1.l.google' + '.com:19302' }] };
 const CHUNK_SIZE = 64 * 1024;
 
 let client = null, myCode = '', activeRoom = '', isInitiator = false;
