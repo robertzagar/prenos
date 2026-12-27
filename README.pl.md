@@ -7,3 +7,5 @@
 Połącz telefon i komputer kodem QR, aby przesyłać zdjęcia, pliki i linki w obie strony bez kabli.
 
 * **Web:** [https://robertzagar.github.io/prenos/](https://robertzagar.github.io/prenos/)
+
+[![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/robertzagar)

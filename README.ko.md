@@ -7,3 +7,5 @@
 QR 코드로 휴대폰과 컴퓨터를 연결하여 케이블 없이 사진, 파일, 링크를 양방향으로 전송하세요.
 
 * **Web:** [https://robertzagar.github.io/prenos/](https://robertzagar.github.io/prenos/)
+
+[![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/robertzagar)

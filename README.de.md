@@ -7,3 +7,5 @@
 Verbinde Smartphone und Computer per QR-Code, um Bilder, Dateien und Links kabellos in beide Richtungen zu senden.
 
 * **Web:** [https://robertzagar.github.io/prenos/](https://robertzagar.github.io/prenos/)
+
+[![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/robertzagar)

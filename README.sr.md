@@ -7,3 +7,5 @@
 Повежи телефон и рачунар QR кодом и преноси слике, датотеке и линкове у оба смера без каблова.
 
 * **Web:** [https://robertzagar.github.io/prenos/](https://robertzagar.github.io/prenos/)
+
+[![Donate with PayPal](https://img.shields.io/badge/Donate-PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/robertzagar)
