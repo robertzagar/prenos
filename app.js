@@ -1,9 +1,20 @@
 const BROKERS = ['wss://' + 'broker.emqx' + '.io:8084/mqtt', 'wss://' + 'test.mosquitto' + '.org:8081/mqtt'];
-const STUN = { iceServers: [{ urls: 'stun:' + 'stun.l.google' + '.com:19302' }, { urls: 'stun:' + 'stun1.l.google' + '.com:19302' }] };
-const CHUNK_SIZE = 64 * 1024;
+const STUN = {
+  iceServers: [
+    { urls: 'stun:' + 'stun.l.google' + '.com:19302' },
+    {
+      urls: ['turn:' + 'openrelay.metered' + '.ca:80', 'turn:' + 'openrelay.metered' + '.ca:443', 'turn:' + 'openrelay.metered' + '.ca:443?transport=tcp'],
+      username: 'openrelayproject',
+      credential: 'openrelayproject'
+    }
+  ]
+};
+const CHUNK_SIZE = 48 * 1024;
+const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.matchMedia('(pointer: coarse)').matches;
 
 let client = null, myCode = '', activeRoom = '', isInitiator = false;
-let pc = null, dc = null, scanStream = null, scanAnim = null;
+let pc = null, dc = null, relayFallback = false, scanStream = null, scanAnim = null;
+let pendingIce = [], handshakeLock = false;
 let incomingMeta = null, incomingChunks = [], incomingBytes = 0;
 
 function genCode() {
@@ -17,15 +28,15 @@ function setStatus(ok, text) {
   b.textContent = text;
 }
 
-function showTransferUI(connected) {
+function showTransferUI(connected, modeLabel = 'Povezano (P2P)') {
   document.getElementById('pairView').hidden = connected;
   document.getElementById('transferView').hidden = !connected;
-  setStatus(connected, connected ? 'Povezano (P2P)' : 'Čakam povezavo');
+  const title = document.getElementById('connModeTitle');
+  if (title) title.textContent = modeLabel + ' ✅';
+  setStatus(connected, connected ? modeLabel : 'Čakam povezavo');
 }
 
-let pendingIce = [];
-
-function waitIceComplete(peer, timeoutMs = 900) {
+function waitIceComplete(peer, timeoutMs = 1200) {
   return new Promise((resolve) => {
     if (peer.iceGatheringState === 'complete') { resolve(); return; }
     const done = () => { peer.removeEventListener('icegatheringstatechange', check); resolve(); };
@@ -40,13 +51,11 @@ function setupMQTT(onReady, brokerIdx = 0) {
   if (client) { try { client.end(true); } catch (e) {} }
   const url = BROKERS[brokerIdx % BROKERS.length];
   let settled = false;
-  const fallbackTimer = setTimeout(() => {
-    if (!settled) { settled = true; setupMQTT(onReady, brokerIdx + 1); }
-  }, 3500);
+  const fallbackTimer = setTimeout(() => { if (!settled) { settled = true; setupMQTT(onReady, brokerIdx + 1); } }, 3500);
   client = mqtt.connect(url, { connectTimeout: 3000, reconnectPeriod: 2000 });
   client.on('connect', () => {
     if (!settled) { settled = true; clearTimeout(fallbackTimer); }
-    setStatus(false, 'Strežnik OK • ' + myCode);
+    setStatus(false, isMobile ? 'Pripravljen za sken' : 'Strežnik OK • ' + myCode);
     onReady();
   });
   client.on('message', async (topic, payload) => {
@@ -54,34 +63,36 @@ function setupMQTT(onReady, brokerIdx = 0) {
       const msg = JSON.parse(payload.toString());
       if (msg.from === myCode) return;
       if (msg.type === 'HELLO' && topic.endsWith('/' + myCode)) {
-        activeRoom = myCode; isInitiator = true;
-        setStatus(false, 'Pošiljam P2P...');
+        if (handshakeLock || (dc && dc.readyState === 'open')) return;
+        handshakeLock = true; setTimeout(() => { handshakeLock = false; }, 4000);
+        activeRoom = myCode; isInitiator = true; relayFallback = false;
+        setStatus(false, 'Vzpostavljam povezavo...');
         await startWebRTC(true);
       } else if (msg.type === 'OFFER' && !isInitiator) {
-        setStatus(false, 'Sprejemam P2P...');
+        if (pc && pc.signalingState !== 'stable') return;
+        setStatus(false, 'Sprejemam povezavo...');
         await startWebRTC(false);
         await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
         for (const c of pendingIce) { try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch (e) {} }
         pendingIce = [];
         const ans = await pc.createAnswer();
         await pc.setLocalDescription(ans);
-        await waitIceComplete(pc, 900);
+        await waitIceComplete(pc, 1200);
         pubSignal({ type: 'ANSWER', sdp: pc.localDescription });
       } else if (msg.type === 'ANSWER' && isInitiator && pc) {
-        setStatus(false, 'Povezujem P2P...');
+        if (pc.signalingState !== 'have-local-offer') return;
         await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
         for (const c of pendingIce) { try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch (e) {} }
         pendingIce = [];
       } else if (msg.type === 'ICE' && msg.candidate) {
-        if (pc && pc.remoteDescription) {
-          try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch (e) {}
-        } else {
-          pendingIce.push(msg.candidate);
-        }
+        if (pc && pc.remoteDescription) { try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch (e) {} }
+        else pendingIce.push(msg.candidate);
+      } else if (msg.type === 'RELAY_READY') {
+        relayFallback = true; stopScanner(); showTransferUI(true, 'Povezano (Oblak)');
+      } else if (msg.type === 'RELAY_DATA') {
+        handleIncomingPayload(msg.payload);
       }
-    } catch (e) {
-      setStatus(false, 'Napaka: ' + (e.message || 'P2P'));
-    }
+    } catch (e) { setStatus(false, 'Napaka: ' + (e.message || 'P2P')); }
   });
 }
 
@@ -97,44 +108,47 @@ async function startWebRTC(initiator) {
   pc = new RTCPeerConnection(STUN);
   pc.onicecandidate = (e) => { if (e.candidate) pubSignal({ type: 'ICE', candidate: e.candidate }); };
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === 'connected') showTransferUI(true);
-    else if (pc.connectionState === 'failed') setStatus(false, 'P2P neuspešen (požarni zid)');
-    else if (['disconnected', 'closed'].includes(pc.connectionState)) showTransferUI(false);
+    if (pc.connectionState === 'connected') { relayFallback = false; showTransferUI(true, 'Povezano (P2P)'); }
+    else if ((pc.connectionState === 'failed' || pc.connectionState === 'disconnected') && !relayFallback && activeRoom) {
+      relayFallback = true; pubSignal({ type: 'RELAY_READY' }); stopScanner(); showTransferUI(true, 'Povezano (Oblak)');
+    }
   };
   if (initiator) {
     dc = pc.createDataChannel('files', { ordered: true });
     bindDataChannel(dc);
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await waitIceComplete(pc, 900);
+    await waitIceComplete(pc, 1200);
     pubSignal({ type: 'OFFER', sdp: pc.localDescription });
   } else {
     pc.ondatachannel = (e) => { dc = e.channel; bindDataChannel(dc); };
   }
 }
 
+function handleIncomingPayload(data) {
+  if (typeof data === 'string') {
+    const msg = JSON.parse(data);
+    if (msg.kind === 'TEXT') addReceivedText(msg.text);
+    else if (msg.kind === 'FILE_START') { incomingMeta = msg; incomingChunks = []; incomingBytes = 0; updateProgress(`Prejemam: ${msg.name}`, 0); }
+    else if (msg.kind === 'FILE_B64') {
+      const bin = atob(msg.b64), arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      incomingChunks.push(arr.buffer); incomingBytes += arr.byteLength;
+      if (incomingMeta) updateProgress(`Prejemam: ${incomingMeta.name}`, Math.min(100, Math.round((incomingBytes / Math.max(1, incomingMeta.size)) * 100)));
+    } else if (msg.kind === 'FILE_END' && incomingMeta) {
+      addReceivedFile(incomingMeta.name, new Blob(incomingChunks, { type: incomingMeta.mime || 'application/octet-stream' }), incomingMeta.mime);
+      hideProgress(); incomingMeta = null; incomingChunks = [];
+    }
+  } else if (incomingMeta) {
+    incomingChunks.push(data); incomingBytes += data.byteLength;
+    updateProgress(`Prejemam: ${incomingMeta.name}`, Math.min(100, Math.round((incomingBytes / Math.max(1, incomingMeta.size)) * 100)));
+  }
+}
+
 function bindDataChannel(channel) {
   channel.binaryType = 'arraybuffer';
-  channel.onopen = () => { stopScanner(); showTransferUI(true); };
-  channel.onclose = () => showTransferUI(false);
-  channel.onmessage = (e) => {
-    if (typeof e.data === 'string') {
-      const msg = JSON.parse(e.data);
-      if (msg.kind === 'TEXT') addReceivedText(msg.text);
-      else if (msg.kind === 'FILE_START') {
-        incomingMeta = msg; incomingChunks = []; incomingBytes = 0;
-        updateProgress(`Prejemam: ${msg.name}`, 0);
-      } else if (msg.kind === 'FILE_END' && incomingMeta) {
-        const blob = new Blob(incomingChunks, { type: incomingMeta.mime || 'application/octet-stream' });
-        addReceivedFile(incomingMeta.name, blob, incomingMeta.mime);
-        hideProgress(); incomingMeta = null; incomingChunks = [];
-      }
-    } else if (incomingMeta) {
-      incomingChunks.push(e.data);
-      incomingBytes += e.data.byteLength;
-      updateProgress(`Prejemam: ${incomingMeta.name}`, Math.min(100, Math.round((incomingBytes / Math.max(1, incomingMeta.size)) * 100)));
-    }
-  };
+  channel.onopen = () => { relayFallback = false; stopScanner(); showTransferUI(true, 'Povezano (P2P)'); };
+  channel.onmessage = (e) => handleIncomingPayload(e.data);
 }
 
 function joinRoom(targetCode) {
@@ -142,29 +156,43 @@ function joinRoom(targetCode) {
   if (clean.length !== 6) return;
   const inp = document.getElementById('joinInput');
   if (inp) inp.value = clean;
-  activeRoom = clean; isInitiator = false;
+  activeRoom = clean; isInitiator = false; relayFallback = false;
   setStatus(false, 'Povezovanje (' + clean + ')...');
   setupMQTT(() => {
     client.subscribe('prenos/v1/' + activeRoom, () => {
       pubSignal({ type: 'HELLO' });
-      setTimeout(() => { if (!dc || dc.readyState !== 'open') pubSignal({ type: 'HELLO' }); }, 1500);
+      setTimeout(() => {
+        if ((!dc || dc.readyState !== 'open') && !relayFallback && activeRoom === clean) {
+          relayFallback = true; pubSignal({ type: 'RELAY_READY' }); stopScanner(); showTransferUI(true, 'Povezano (Oblak)');
+        }
+      }, 4500);
     });
   });
 }
 
+function bufToB64(buf) {
+  const bytes = new Uint8Array(buf); let bin = '';
+  for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
 async function sendFiles(fileList) {
-  if (!dc || dc.readyState !== 'open') return;
+  const p2pOpen = dc && dc.readyState === 'open';
+  if (!p2pOpen && !relayFallback) return;
   for (const file of fileList) {
-    dc.send(JSON.stringify({ kind: 'FILE_START', name: file.name, size: file.size, mime: file.type }));
-    let offset = 0;
+    const startMsg = JSON.stringify({ kind: 'FILE_START', name: file.name, size: file.size, mime: file.type });
+    if (p2pOpen) dc.send(startMsg); else pubSignal({ type: 'RELAY_DATA', payload: startMsg });
+    let offset = 0; const step = p2pOpen ? CHUNK_SIZE : 24 * 1024;
     while (offset < file.size) {
-      if (dc.bufferedAmount > 2 * 1024 * 1024) { await new Promise(r => setTimeout(r, 25)); continue; }
-      const buf = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
-      dc.send(buf);
+      if (p2pOpen && dc.bufferedAmount > 2 * 1024 * 1024) { await new Promise(r => setTimeout(r, 25)); continue; }
+      const buf = await file.slice(offset, offset + step).arrayBuffer();
+      if (p2pOpen) dc.send(buf);
+      else { pubSignal({ type: 'RELAY_DATA', payload: JSON.stringify({ kind: 'FILE_B64', b64: bufToB64(buf) }) }); await new Promise(r => setTimeout(r, 40)); }
       offset += buf.byteLength;
       updateProgress(`Pošiljam: ${file.name}`, Math.min(100, Math.round((offset / Math.max(1, file.size)) * 100)));
     }
-    dc.send(JSON.stringify({ kind: 'FILE_END' }));
+    const endMsg = JSON.stringify({ kind: 'FILE_END' });
+    if (p2pOpen) dc.send(endMsg); else pubSignal({ type: 'RELAY_DATA', payload: endMsg });
   }
   setTimeout(hideProgress, 600);
 }
@@ -180,8 +208,7 @@ function hideProgress() { document.getElementById('progressWrap').hidden = true;
 function addReceivedFile(name, blob, mime) {
   const list = document.getElementById('receivedList');
   if (list.querySelector('.sub')) list.innerHTML = '';
-  const url = URL.createObjectURL(blob);
-  const item = document.createElement('div');
+  const url = URL.createObjectURL(blob), item = document.createElement('div');
   item.className = 'recv-item';
   const isImg = (mime || '').startsWith('image/');
   item.innerHTML = `<div style="display:flex;align-items:center;gap:8px;overflow:hidden;">${isImg ? `<img src="${url}">` : '<span>📄</span>'}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${name}</span></div><a href="${url}" download="${name}"><button type="button" class="btn-primary" style="padding:6px 10px;font-size:12px;">Prenesi</button></a>`;
@@ -192,8 +219,7 @@ function addReceivedFile(name, blob, mime) {
 function addReceivedText(text) {
   const list = document.getElementById('receivedList');
   if (list.querySelector('.sub')) list.innerHTML = '';
-  const item = document.createElement('div');
-  item.className = 'recv-item';
+  const item = document.createElement('div'); item.className = 'recv-item';
   const isUrl = /^https?:\/\//i.test(text.trim());
   item.innerHTML = `<span style="word-break:break-all;">${isUrl ? `<a href="${text}" target="_blank" style="color:#38bdf8;">${text}</a>` : text}</span><button type="button" class="btn-accent" style="padding:6px 10px;font-size:12px;">Kopiraj</button>`;
   item.querySelector('button').onclick = () => navigator.clipboard?.writeText(text);
@@ -205,7 +231,6 @@ async function startScanner() {
   try {
     scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
     video.srcObject = scanStream; await video.play(); wrap.hidden = false;
-    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
     const tick = () => {
       if (!scanStream) return;
       if (video.readyState === video.HAVE_ENOUGH_DATA && typeof window.nativeScanQR === 'function') {
@@ -213,22 +238,8 @@ async function startScanner() {
           if (!raw || !scanStream) return;
           let extracted = decodeURIComponent(raw).trim();
           const m = extracted.match(/[?&]code=([A-Z0-9]{6})/i) || (/^[A-Z0-9]{6}$/i.test(extracted) ? [extracted, extracted] : null);
-          if (m) extracted = m[1].toUpperCase();
-          if (/^[A-Z0-9]{6}$/i.test(extracted)) {
-            stopScanner();
-            const inp = document.getElementById('joinInput');
-            if (inp) inp.value = extracted;
-            joinRoom(extracted);
-          }
+          if (m) { const code6 = m[1].toUpperCase(); stopScanner(); joinRoom(code6); }
         });
-      }
-      if (false) {
-        if (true) {
-          let extracted = '';
-          const m = extracted.match(/[?&]code=([A-Z0-9]{6})/i);
-          if (m) extracted = m[1].toUpperCase();
-          if (/^[A-Z0-9]{6}$/i.test(extracted)) { stopScanner(); joinRoom(extracted); return; }
-        }
       }
       scanAnim = requestAnimationFrame(tick);
     };
@@ -243,11 +254,14 @@ function stopScanner() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('desktopCard').hidden = isMobile;
+  document.getElementById('mobileCard').hidden = !isMobile;
   myCode = genCode();
   document.getElementById('myCodeDisplay').textContent = myCode;
   const shareUrl = `${location.origin}${location.pathname}?code=${myCode}`;
-  if (typeof QRCode !== 'undefined') new QRCode(document.getElementById('qrBox'), { text: shareUrl, width: 180, height: 180 });
-  setupMQTT(() => client.subscribe('prenos/v1/' + myCode));
+  if (!isMobile && typeof QRCode !== 'undefined') new QRCode(document.getElementById('qrBox'), { text: shareUrl, width: 210, height: 210 });
+  setupMQTT(() => { if (!isMobile) client.subscribe('prenos/v1/' + myCode); });
+
   const urlCode = new URLSearchParams(location.search).get('code');
   if (urlCode && urlCode.length === 6) joinRoom(urlCode);
 
@@ -264,7 +278,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('sendTextBtn').onclick = () => {
     const inp = document.getElementById('textInput');
-    if (inp.value.trim() && dc && dc.readyState === 'open') { dc.send(JSON.stringify({ kind: 'TEXT', text: inp.value.trim() })); inp.value = ''; }
+    if (!inp.value.trim()) return;
+    const msg = JSON.stringify({ kind: 'TEXT', text: inp.value.trim() });
+    if (dc && dc.readyState === 'open') dc.send(msg);
+    else if (relayFallback) pubSignal({ type: 'RELAY_DATA', payload: msg });
+    inp.value = '';
   };
 
   let deferredPrompt = null;

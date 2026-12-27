@@ -6,8 +6,8 @@
   <title>Prenos — Telefon ↔ Računalnik</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="apple-touch-icon" href="./icon-192.png">
-  <link rel="stylesheet" href="./style.css?v=9">
-    <script src="./qrcode.min.js"></script>
+  <link rel="stylesheet" href="./style.css?v=10">
+  <script src="./qrcode.min.js"></script>
   <script src="./jsQR.js"></script>
 </head>
 <body>
@@ -16,16 +16,18 @@
     <div id="connBadge" class="badge wait">Čakam povezavo</div>
     <button id="installBtn" type="button" hidden>Namesti</button>
   </header>
+
   <main id="pairView">
-    <div class="card">
-      <h2>1. Na računalniku pokaži QR kodo</h2>
-      <p class="sub">Na telefonu skeniraj spodnjo QR kodo ali vpiši 6-mestno kodo sobe.</p>
+    <div id="desktopCard" class="card">
+      <h2>Poveži telefon s QR kodo</h2>
+      <p class="sub">Na telefonu odpri aplikacijo <strong>Prenos</strong> in skeniraj spodnjo QR kodo.</p>
       <div id="qrBox"></div>
       <div class="code-pill" id="myCodeDisplay">------</div>
     </div>
-    <div class="card">
-      <h2>2. Na telefonu poveži napravo</h2>
-      <button id="scanQrBtn" type="button" class="btn-primary full">📷 Skeniraj QR kodo z zaslona</button>
+
+    <div id="mobileCard" class="card">
+      <h2>Skeniraj QR kodo z zaslona</h2>
+      <button id="scanQrBtn" type="button" class="btn-primary full">📷 Odpri kamero za QR kodo</button>
       <div id="scannerWrap" hidden>
         <video id="qrVideo" playsinline muted></video>
         <button id="stopScanBtn" type="button" class="btn-sec full">Prekliči kamero</button>
@@ -36,10 +38,11 @@
       </div>
     </div>
   </main>
+
   <main id="transferView" hidden>
     <div class="card">
       <div class="row-between">
-        <h2>Povezano ✅</h2>
+        <h2 id="connModeTitle">Povezano ✅</h2>
         <button id="disconnectBtn" type="button" class="btn-danger">Prekini</button>
       </div>
       <label id="dropZone" for="fileInput">
@@ -62,8 +65,10 @@
       <div id="receivedList" class="recv-list"><div class="sub">Še ni prejetih datotek.</div></div>
     </div>
   </main>
-  <footer><span id="appVer" title="Tapni za osvežitev">v9 🔄</span></footer>
+
+  <footer><span id="appVer" title="Tapni za osvežitev">v10 🔄</span></footer>
+
   <script src="./mqtt.min.js"></script>
-  <script src="./app.js?v=9"></script>
+  <script src="./app.js?v=10"></script>
 </body>
 </html>
