@@ -23,6 +23,18 @@ function showTransferUI(connected) {
   setStatus(connected, connected ? 'Povezano (P2P)' : 'Čakam povezavo');
 }
 
+let pendingIce = [];
+
+function waitIceComplete(peer, timeoutMs = 900) {
+  return new Promise((resolve) => {
+    if (peer.iceGatheringState === 'complete') { resolve(); return; }
+    const done = () => { peer.removeEventListener('icegatheringstatechange', check); resolve(); };
+    const check = () => { if (peer.iceGatheringState === 'complete') done(); };
+    peer.addEventListener('icegatheringstatechange', check);
+    setTimeout(done, timeoutMs);
+  });
+}
+
 function setupMQTT(onReady, brokerIdx = 0) {
   if (client && client.connected) { onReady(); return; }
   if (client) { try { client.end(true); } catch (e) {} }
@@ -34,27 +46,42 @@ function setupMQTT(onReady, brokerIdx = 0) {
   client = mqtt.connect(url, { connectTimeout: 3000, reconnectPeriod: 2000 });
   client.on('connect', () => {
     if (!settled) { settled = true; clearTimeout(fallbackTimer); }
+    setStatus(false, 'Strežnik OK • ' + myCode);
     onReady();
   });
   client.on('message', async (topic, payload) => {
     try {
       const msg = JSON.parse(payload.toString());
       if (msg.from === myCode) return;
-      if (msg.type === 'HELLO' && !isInitiator && topic.endsWith('/' + myCode)) {
+      if (msg.type === 'HELLO' && topic.endsWith('/' + myCode)) {
         activeRoom = myCode; isInitiator = true;
-        setStatus(false, 'Vzpostavljam P2P...'); await startWebRTC(true);
+        setStatus(false, 'Pošiljam P2P...');
+        await startWebRTC(true);
       } else if (msg.type === 'OFFER' && !isInitiator) {
-        setStatus(false, 'Sprejemam P2P...'); await startWebRTC(false);
+        setStatus(false, 'Sprejemam P2P...');
+        await startWebRTC(false);
         await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        for (const c of pendingIce) { try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch (e) {} }
+        pendingIce = [];
         const ans = await pc.createAnswer();
         await pc.setLocalDescription(ans);
-        pubSignal({ type: 'ANSWER', sdp: ans });
+        await waitIceComplete(pc, 900);
+        pubSignal({ type: 'ANSWER', sdp: pc.localDescription });
       } else if (msg.type === 'ANSWER' && isInitiator && pc) {
+        setStatus(false, 'Povezujem P2P...');
         await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-      } else if (msg.type === 'ICE' && pc && msg.candidate) {
-        await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+        for (const c of pendingIce) { try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch (e) {} }
+        pendingIce = [];
+      } else if (msg.type === 'ICE' && msg.candidate) {
+        if (pc && pc.remoteDescription) {
+          try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch (e) {}
+        } else {
+          pendingIce.push(msg.candidate);
+        }
       }
-    } catch (e) {}
+    } catch (e) {
+      setStatus(false, 'Napaka: ' + (e.message || 'P2P'));
+    }
   });
 }
 
@@ -66,18 +93,21 @@ function pubSignal(obj) {
 
 async function startWebRTC(initiator) {
   if (pc) { try { pc.close(); } catch (e) {} }
+  pendingIce = [];
   pc = new RTCPeerConnection(STUN);
   pc.onicecandidate = (e) => { if (e.candidate) pubSignal({ type: 'ICE', candidate: e.candidate }); };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'connected') showTransferUI(true);
-    else if (['disconnected', 'failed', 'closed'].includes(pc.connectionState)) showTransferUI(false);
+    else if (pc.connectionState === 'failed') setStatus(false, 'P2P neuspešen (požarni zid)');
+    else if (['disconnected', 'closed'].includes(pc.connectionState)) showTransferUI(false);
   };
   if (initiator) {
     dc = pc.createDataChannel('files', { ordered: true });
     bindDataChannel(dc);
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    pubSignal({ type: 'OFFER', sdp: offer });
+    await waitIceComplete(pc, 900);
+    pubSignal({ type: 'OFFER', sdp: pc.localDescription });
   } else {
     pc.ondatachannel = (e) => { dc = e.channel; bindDataChannel(dc); };
   }
