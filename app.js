@@ -276,7 +276,7 @@ function addReceivedFile(name, blob, mime) {
   const url = URL.createObjectURL(blob), item = document.createElement('div');
   item.className = 'recv-item';
   const isImg = (mime || '').startsWith('image/');
-  item.innerHTML = `<div style="display:flex;align-items:center;gap:8px;overflow:hidden;">${isImg ? `<img src="${url}">` : '<span>📄</span>'}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${name}</span></div><a href="${url}" download="${name}"><button type="button" class="btn-primary" style="padding:6px 10px;font-size:12px;">Prenesi</button></a>`;
+  item.innerHTML = `<div style="display:flex;align-items:center;gap:8px;overflow:hidden;">${isImg ? `<img src="${url}">` : '<span>📄</span>'}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${name}</span></div><a href="${url}" download="${name}"><button type="button" class="btn-sec" style="padding:6px 10px;font-size:12px;">✅ Shrani znova</button></a>`;
   list.prepend(item);
   const a = document.createElement('a'); a.href = url; a.download = name; a.click();
 }
