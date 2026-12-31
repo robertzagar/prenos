@@ -139,7 +139,7 @@ async function startWebRTC(initiator) {
   pc.onicecandidate = (e) => { if (e.candidate) pubSignal({ type: 'ICE', candidate: e.candidate }); };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'connected') { relayFallback = false; showTransferUI(true, 'Povezano (P2P)'); }
-    else if ((pc.connectionState === 'failed' || pc.connectionState === 'disconnected') && !relayFallback && activeRoom) {
+    else if (pc.connectionState === 'failed' && !relayFallback && activeRoom) {
       relayFallback = true; pubSignal({ type: 'RELAY_READY' }); stopScanner(); showTransferUI(true, 'Povezano (Oblak)');
     }
   };
@@ -155,13 +155,16 @@ async function startWebRTC(initiator) {
   }
 }
 
-let expectedTotal = 0, receivedMap = {}, activeTransferId = '';
+let expectedTotal = 0, receivedMap = {}, activeTransferId = '', ackResolvers = {};
 
 function handleIncomingPayload(data) {
   if (typeof data === 'string') {
     const msg = JSON.parse(data);
     if (msg.kind === 'TEXT') {
       addReceivedText(msg.text);
+    } else if (msg.kind === 'FILE_ACK' && msg.tid) {
+      const key = msg.tid + ':' + msg.seq;
+      if (ackResolvers[key]) { ackResolvers[key](); delete ackResolvers[key]; }
     } else if (msg.kind === 'FILE_START') {
       activeTransferId = msg.tid || String(Date.now());
       incomingMeta = msg;
@@ -169,9 +172,11 @@ function handleIncomingPayload(data) {
       receivedMap = {};
       incomingBytes = 0;
       updateProgress(`${t('receiving')}: ${msg.name}`, 0);
+      if (relayFallback) pubSignal({ type: 'RELAY_DATA', payload: JSON.stringify({ kind: 'FILE_ACK', tid: activeTransferId, seq: -1 }) });
     } else if (msg.kind === 'FILE_B64' && incomingMeta) {
       if (msg.tid && msg.tid !== activeTransferId) return;
-      if (receivedMap[msg.seq] !== undefined) return; // prezri podvojene pakete!
+      if (relayFallback) pubSignal({ type: 'RELAY_DATA', payload: JSON.stringify({ kind: 'FILE_ACK', tid: activeTransferId, seq: msg.seq }) });
+      if (receivedMap[msg.seq] !== undefined) return;
       const bin = atob(msg.b64), arr = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
       receivedMap[msg.seq] = arr.buffer;
@@ -191,12 +196,24 @@ function handleIncomingPayload(data) {
       receivedMap = {};
     }
   } else if (incomingMeta) {
-    // Neposreden binarni P2P paket (ordered DataChannel)
     const idx = Object.keys(receivedMap).length;
     receivedMap[idx] = data;
     incomingBytes += data.byteLength;
     updateProgress(`${t('receiving')}: ${incomingMeta.name}`, Math.min(100, Math.round((incomingBytes / Math.max(1, incomingMeta.size)) * 100)));
   }
+}
+
+function sendRelayWithAck(tid, seq, payloadStr) {
+  return new Promise((resolve) => {
+    const key = tid + ':' + seq;
+    let done = false;
+    const finish = () => { if (!done) { done = true; clearInterval(retryInt); delete ackResolvers[key]; resolve(); } };
+    ackResolvers[key] = finish;
+    pubSignal({ type: 'RELAY_DATA', payload: payloadStr });
+    const retryInt = setInterval(() => {
+      if (!done) pubSignal({ type: 'RELAY_DATA', payload: payloadStr });
+    }, 650);
+  });
 }
 
 function bindDataChannel(channel) {
@@ -219,7 +236,7 @@ function joinRoom(targetCode) {
         if ((!dc || dc.readyState !== 'open') && !relayFallback && activeRoom === clean) {
           relayFallback = true; pubSignal({ type: 'RELAY_READY' }); stopScanner(); showTransferUI(true, t('connCloud'));
         }
-      }, 7000);
+      }, 7500);
     });
   });
 }
@@ -235,11 +252,11 @@ async function sendFiles(fileList) {
   if (!p2pOpen && !relayFallback) return;
   for (const file of fileList) {
     const tid = Math.random().toString(36).slice(2, 9);
-    const step = p2pOpen ? CHUNK_SIZE : 20 * 1024;
+    const step = p2pOpen ? CHUNK_SIZE : 16 * 1024;
     const total = Math.max(1, Math.ceil(file.size / step));
     const startMsg = JSON.stringify({ kind: 'FILE_START', tid, name: file.name, size: file.size, mime: file.type, total });
-    if (p2pOpen) dc.send(startMsg); else pubSignal({ type: 'RELAY_DATA', payload: startMsg });
-    if (!p2pOpen) await new Promise(r => setTimeout(r, 80));
+    if (p2pOpen) dc.send(startMsg);
+    else await sendRelayWithAck(tid, -1, startMsg);
 
     let offset = 0, seq = 0;
     while (offset < file.size) {
@@ -248,16 +265,16 @@ async function sendFiles(fileList) {
       if (p2pOpen) {
         dc.send(buf);
       } else {
-        pubSignal({ type: 'RELAY_DATA', payload: JSON.stringify({ kind: 'FILE_B64', tid, seq, b64: bufToB64(buf) }) });
-        await new Promise(r => setTimeout(r, 65));
+        const pkt = JSON.stringify({ kind: 'FILE_B64', tid, seq, b64: bufToB64(buf) });
+        await sendRelayWithAck(tid, seq, pkt);
       }
       offset += buf.byteLength;
       seq++;
       updateProgress(`${t('sending')}: ${file.name}`, Math.min(100, Math.round((offset / Math.max(1, file.size)) * 100)));
     }
-    if (!p2pOpen) await new Promise(r => setTimeout(r, 120));
     const endMsg = JSON.stringify({ kind: 'FILE_END', tid });
-    if (p2pOpen) dc.send(endMsg); else pubSignal({ type: 'RELAY_DATA', payload: endMsg });
+    if (p2pOpen) dc.send(endMsg);
+    else pubSignal({ type: 'RELAY_DATA', payload: endMsg });
   }
   setTimeout(hideProgress, 600);
 }
